@@ -1,0 +1,9 @@
+I want to make a live markdown editor
+I should be able to open it in my browser open to public
+It should have long password in url otherwise the website is just blank with vanilla text saying its locked
+the page should support left half live markdown editor right half live preview
+should support tabs
+autosave on disk (autosaves in temp folder, show bubble next to tabs with changes) and also ctrl-s to save.
+A single user should have one folder in the local ./data/username
+on password login it asks for user (show a list and click from all users can be clicked, only auth is first password)
+It should support all markdown that openreview has. it should show character count of the current file

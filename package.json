@@ -1,0 +1,17 @@
+{
+  "name": "live-markdown",
+  "version": "1.0.0",
+  "description": "Password-protected live markdown editor",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "author": "",
+  "license": "ISC",
+  "private": true,
+  "dependencies": {
+    "dompurify": "3.4.17",
+    "marked": "15.0.6",
+    "mathjax": "3.2.2"
+  }
+}

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Live Markdown</title>
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+  <!-- user picker -->
+  <div id="user-screen" class="screen hidden">
+    <div class="user-card">
+      <h1>Who are you?</h1>
+      <div id="user-list" class="user-list"></div>
+      <form id="new-user-form" class="new-user">
+        <input id="new-user-name" placeholder="new username" autocomplete="off" spellcheck="false">
+        <button type="submit">Add user</button>
+      </form>
+      <div id="user-error" class="error"></div>
+    </div>
+  </div>
+
+  <!-- editor -->
+  <div id="app" class="hidden">
+    <div class="workbench">
+      <nav class="activitybar">
+        <button id="files-toggle" class="icon-btn" title="Toggle explorer (Alt+B)">☰</button>
+        <button id="preview-toggle" class="icon-btn" title="Toggle previews (Alt+P)">◫</button>
+      </nav>
+      <aside id="files-panel" class="files-panel hidden">
+        <div class="files-head">
+          <span>Explorer</span>
+          <span>
+            <button id="files-new" class="icon-btn small" title="New file (Alt+N)">＋</button>
+            <button id="files-refresh" class="icon-btn small" title="Refresh">⟳</button>
+          </span>
+        </div>
+        <ul id="file-list" class="file-list"></ul>
+        <div class="files-hint">Drag a file onto an editor to open it there, or onto its top/bottom edge to open it in a split.</div>
+      </aside>
+      <div id="groups" class="groups"></div>
+    </div>
+
+    <footer class="statusbar">
+      <button id="user-btn" class="sb-item" title="Switch user"></button>
+      <span id="sb-state" class="sb-item"></span>
+      <span id="status" class="sb-item status"></span>
+      <div class="spacer"></div>
+      <span id="sb-pos" class="sb-item"></span>
+      <button id="wrap-btn" class="sb-item" title="Toggle word wrap (Alt+Z)"></button>
+      <span class="sb-item">Markdown</span>
+      <button id="help-btn" class="sb-item" title="Keyboard shortcuts">⌨</button>
+    </footer>
+  </div>
+
+  <!-- one editor group: tabs, editor | preview, footer with counts -->
+  <template id="group-tpl">
+    <section class="group">
+      <header class="tabbar">
+        <div class="tabs"></div>
+        <button class="icon-btn g-new" title="New file (Alt+N)">＋</button>
+        <div class="spacer"></div>
+        <button class="icon-btn copy-or g-copy" title="Copy text for pasting into OpenReview (fixes math that markdown would break)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5"/><path d="M10.5 5.5v-3a1 1 0 0 0-1-1h-7a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h3"/></svg> Copy for OpenReview</button>
+        <button class="icon-btn g-split" title="Split down: move this tab into a new editor below (Alt+S)"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5"/><path d="M1.5 8h13"/></svg></button>
+        <button class="icon-btn g-save" title="Save (Ctrl+S)"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 1.5h9l3 3v10h-12z"/><path d="M4.5 1.5v4h6v-4M4.5 14.5v-5h7v5"/></svg></button>
+        <button class="icon-btn g-close" title="Close this editor group (its tabs move to the group above)">×</button>
+      </header>
+      <div class="group-body">
+        <section class="pane editor-pane">
+          <div class="gutter"><div class="gutter-inner"></div></div>
+          <textarea class="editor" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+          <div class="mirror" aria-hidden="true"></div>
+          <div class="mc-layer hidden" aria-hidden="true"></div>
+        </section>
+        <div class="divider" title="Drag to resize (double-click to reset)"></div>
+        <section class="pane preview-pane">
+          <article class="or-preview"><div class="note-content-value markdown-rendered"></div></article>
+        </section>
+        <div class="drop-overlay hidden"></div>
+      </div>
+      <footer class="group-foot">
+        <span class="g-name"></span>
+        <div class="spacer"></div>
+        <button class="g-tex tex-issues hidden" title="Math that OpenReview will render differently"></button>
+        <button class="g-chars charcount" title="Characters counted like OpenReview (trimmed). Click to set a character limit."></button>
+      </footer>
+    </section>
+  </template>
+
+  <!-- name prompt -->
+  <div id="modal" class="modal hidden">
+    <form id="modal-form" class="modal-box">
+      <label id="modal-title" for="modal-input"></label>
+      <input id="modal-input" autocomplete="off" spellcheck="false">
+      <div id="modal-hint" class="modal-hint"></div>
+      <div class="modal-buttons">
+        <button type="button" id="modal-cancel">Cancel</button>
+        <button type="submit" class="primary" id="modal-ok">OK</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- keyboard shortcuts -->
+  <div id="help" class="modal hidden">
+    <div class="modal-box help-box">
+      <h2>Keyboard shortcuts</h2>
+      <table>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save (asks for a name if untitled)</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save as…</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>N</kbd></td><td>New untitled tab</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>W</kbd></td><td>Close tab</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd></td><td>Previous / next tab</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>B</kbd></td><td>Toggle explorer</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>P</kbd></td><td>Toggle preview</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>Z</kbd></td><td>Toggle word wrap</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd></td><td>Bold / italic</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Select word; again: add next occurrence as another cursor</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></td><td>Cursor on every occurrence</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>Back to a single cursor</td></tr>
+        <tr><td><kbd>$</kbd> <kbd>`</kbd> <kbd>*</kbd> <kbd>_</kbd> <kbd>(</kbd> <kbd>[</kbd> … with text selected</td><td>Wrap the selection (press <kbd>$</kbd> twice for <code>$$…$$</code>)</td></tr>
+        <tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Indent / outdent lines</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd></td><td>Move line up / down</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd></td><td>Duplicate line</td></tr>
+        <tr><td><kbd>Enter</kbd></td><td>Keeps indentation, continues lists</td></tr>
+        <tr><td>⚠ in status bar</td><td>Math that OpenReview will render differently</td></tr>
+        <tr><td>Click char count</td><td>Set a character limit (e.g. 5000 for a rebuttal)</td></tr>
+        <tr><td><kbd>Alt</kbd>+<kbd>S</kbd></td><td>Split down: move the tab into a new editor below</td></tr>
+        <tr><td>Drag a tab</td><td>Reorder; onto another editor to move it; onto an editor's top/bottom edge to split</td></tr>
+        <tr><td>Double-click tab bar</td><td>New tab</td></tr>
+        <tr><td>Double-click tab</td><td>Rename</td></tr>
+        <tr><td>Middle-click tab</td><td>Close</td></tr>
+        <tr><td>Right-click tab</td><td>More actions</td></tr>
+      </table>
+      <div class="modal-buttons"><button type="button" class="primary" id="help-close">Close</button></div>
+    </div>
+  </div>
+
+  <div id="ctx" class="ctx hidden"></div>
+
+  <!-- TeX issues -->
+  <div id="problems" class="problems hidden">
+    <div class="problems-head">
+      <span>OpenReview TeX issues</span>
+      <button id="problems-close" class="icon-btn small" title="Close">×</button>
+    </div>
+    <p class="problems-note">OpenReview applies markdown <em>before</em> MathJax, so markdown escapes like <code>\,</code> <code>\{</code> <code>\\</code> and <code>_ … _</code> emphasis change your TeX. The preview shows what OpenReview will show.</p>
+    <ul id="problems-list"></ul>
+    <div class="problems-foot">
+      <button id="problems-copy" class="primary">Copy fixed text for OpenReview</button>
+      <button id="problems-apply" title="Rewrite the math in this file so it renders right on OpenReview">Fix in file</button>
+    </div>
+  </div>
+
+  <script src="vendor/marked/marked.umd.js"></script>
+  <script src="vendor/dompurify/purify.min.js"></script>
+  <script src="static/mathjax-config.js"></script>
+  <script src="vendor/mathjax/tex-chtml-full.js" async></script>
+  <script src="static/markdown.js"></script>
+  <script src="static/app.js"></script>
+</body>
+</html>
