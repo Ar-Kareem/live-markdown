@@ -38,7 +38,6 @@
           </span>
         </div>
         <ul id="file-list" class="file-list"></ul>
-        <div class="files-hint">Drag a file onto an editor to open it there, or onto its top/bottom edge to open it in a split.</div>
       </aside>
       <div id="groups" class="groups"></div>
     </div>
@@ -49,6 +48,8 @@
       <span id="status" class="sb-item status"></span>
       <div class="spacer"></div>
       <span id="sb-pos" class="sb-item"></span>
+      <button id="limit-btn" class="sb-item" title="Default character limit for this project (files without their own limit use it)"></button>
+      <button id="spell-btn" class="sb-item" title="Toggle spell check (right-click a red word for suggestions)"></button>
       <button id="wrap-btn" class="sb-item" title="Toggle word wrap (Alt+Z)"></button>
       <span class="sb-item">Markdown</span>
       <button id="help-btn" class="sb-item" title="Keyboard shortcuts">⌨</button>
@@ -62,7 +63,6 @@
         <div class="tabs"></div>
         <button class="icon-btn g-new" title="New file (Alt+N)">＋</button>
         <div class="spacer"></div>
-        <button class="icon-btn copy-or g-copy" title="Copy text for pasting into OpenReview (fixes math that markdown would break)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5"/><path d="M10.5 5.5v-3a1 1 0 0 0-1-1h-7a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h3"/></svg> Copy for OpenReview</button>
         <button class="icon-btn g-split" title="Split down: move this tab into a new editor below (Alt+S)"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="1.5" width="13" height="13" rx="1.5"/><path d="M1.5 8h13"/></svg></button>
         <button class="icon-btn g-save" title="Save (Ctrl+S)"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 1.5h9l3 3v10h-12z"/><path d="M4.5 1.5v4h6v-4M4.5 14.5v-5h7v5"/></svg></button>
         <button class="icon-btn g-close" title="Close this editor group (its tabs move to the group above)">×</button>
@@ -84,7 +84,7 @@
         <span class="g-name"></span>
         <div class="spacer"></div>
         <button class="g-tex tex-issues hidden" title="Math that OpenReview will render differently"></button>
-        <button class="g-chars charcount" title="Characters counted like OpenReview (trimmed). Click to set a character limit."></button>
+        <button class="g-chars charcount" title="Characters counted like OpenReview (trimmed). Click to set a limit for this file."></button>
       </footer>
     </section>
   </template>
@@ -111,7 +111,8 @@
         <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save as…</td></tr>
         <tr><td><kbd>Alt</kbd>+<kbd>N</kbd></td><td>New untitled tab</td></tr>
         <tr><td><kbd>Alt</kbd>+<kbd>W</kbd></td><td>Close tab</td></tr>
-        <tr><td><kbd>Alt</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd></td><td>Previous / next tab</td></tr>
+        <tr><td><kbd>PgUp</kbd>/<kbd>PgDn</kbd> (or with <kbd>Alt</kbd>)</td><td>Previous / next tab</td></tr>
+        <tr><td><kbd>Shift</kbd>+scroll</td><td>Previous / next tab (plain scroll works over the tab bar)</td></tr>
         <tr><td><kbd>Alt</kbd>+<kbd>B</kbd></td><td>Toggle explorer</td></tr>
         <tr><td><kbd>Alt</kbd>+<kbd>P</kbd></td><td>Toggle preview</td></tr>
         <tr><td><kbd>Alt</kbd>+<kbd>Z</kbd></td><td>Toggle word wrap</td></tr>
@@ -125,7 +126,8 @@
         <tr><td><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd></td><td>Duplicate line</td></tr>
         <tr><td><kbd>Enter</kbd></td><td>Keeps indentation, continues lists</td></tr>
         <tr><td>⚠ in status bar</td><td>Math that OpenReview will render differently</td></tr>
-        <tr><td>Click char count</td><td>Set a character limit (e.g. 5000 for a rebuttal)</td></tr>
+        <tr><td>Click "Limit" in status bar</td><td>Project default character limit</td></tr>
+        <tr><td>Click char count</td><td>Limit for this file only</td></tr>
         <tr><td><kbd>Alt</kbd>+<kbd>S</kbd></td><td>Split down: move the tab into a new editor below</td></tr>
         <tr><td>Drag a tab</td><td>Reorder; onto another editor to move it; onto an editor's top/bottom edge to split</td></tr>
         <tr><td>Double-click tab bar</td><td>New tab</td></tr>
@@ -148,8 +150,7 @@
     <p class="problems-note">OpenReview applies markdown <em>before</em> MathJax, so markdown escapes like <code>\,</code> <code>\{</code> <code>\\</code> and <code>_ … _</code> emphasis change your TeX. The preview shows what OpenReview will show.</p>
     <ul id="problems-list"></ul>
     <div class="problems-foot">
-      <button id="problems-copy" class="primary">Copy fixed text for OpenReview</button>
-      <button id="problems-apply" title="Rewrite the math in this file so it renders right on OpenReview">Fix in file</button>
+      <button id="problems-apply" class="primary" title="Rewrite the math in this file so it renders right on OpenReview">Fix in file</button>
     </div>
   </div>
 

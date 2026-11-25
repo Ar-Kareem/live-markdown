@@ -44,6 +44,7 @@ button.primary:hover { background: #0066ad !important; }
 .icon-btn { border: none; background: transparent; font-size: 15px; padding: 2px 8px; border-radius: 4px; color: #424242; }
 .icon-btn:hover { background: rgba(0,0,0,.07) !important; }
 .icon-btn.on { color: var(--accent); }
+.icon-btn.g-save.idle { color: #b4b4b4; }
 .icon-btn.small { font-size: 13px; padding: 0 5px; }
 
 /* tab bar (VS Code style) */
@@ -104,7 +105,6 @@ button.primary:hover { background: #0066ad !important; }
 .group-foot .tex-issues { background: #e9a700; color: #1f2328; font-weight: 600; }
 .group-foot .tex-issues:hover { background: #ffc01f !important; }
 .groups.multi .group.focused .group-foot { background: #e8f1fa; }
-.files-hint { padding: 10px 14px; font-size: 11px; color: #8c959f; line-height: 1.4; }
 .file-item.open .file-name { font-weight: 600; }
 .tabs.drop-end { box-shadow: inset -2px 0 0 var(--accent); }
 .pane { flex: 1 1 0; min-width: 0; overflow: auto; }
@@ -247,7 +247,6 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border: 1px s
 .note-content-value mjx-container[jax='CHTML'][display='true']:last-child { margin-bottom: 1em; }
 .note-content-value mjx-container[jax='CHTML'][display='true'] mjx-math { padding: 1px 0; }
 
-.icon-btn.copy-or { font-size: 12px; display: flex; align-items: center; gap: 5px; color: #424242; }
 
 /* TeX issues panel */
 .problems {
@@ -272,5 +271,5 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border: 1px s
   .group-body { flex-direction: column; }
   .divider { display: none; }
   .files-panel { position: absolute; top: 0; bottom: 22px; left: 40px; z-index: 5; box-shadow: 2px 0 8px rgba(0,0,0,.1); }
-  #sb-state, .statusbar .sb-item:nth-last-child(2), .copy-or { display: none; }
+  #sb-state, .statusbar .sb-item:nth-last-child(2) { display: none; }
 }

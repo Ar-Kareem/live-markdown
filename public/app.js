@@ -17,7 +17,7 @@
   };
 
   const prefs = Object.assign(
-    { wrap: true, preview: true, explorer: false, split: 0.5 },
+    { wrap: true, spell: true, preview: true, explorer: false, split: 0.5 },
     (() => { try { return JSON.parse(localStorage.getItem('lm:prefs')) || {}; } catch { return {}; } })(),
   );
   const savePrefs = () => localStorage.setItem('lm:prefs', JSON.stringify(prefs));
@@ -218,8 +218,9 @@
   // ---------- explorer ----------
   async function refreshFiles() {
     try {
-      const { files } = await api('files', { query: { user: state.user } });
+      const { files, dir, relDir } = await api('files', { query: { user: state.user } });
       state.files = files;
+      state.dir = { abs: dir, rel: relDir };
     } catch (e) {
       setStatus(e.message, 'error');
     }
@@ -263,6 +264,8 @@
           { label: 'Open', action: () => openFile(f.name) },
           { label: 'Open in Split Below', action: () => openFile(f.name, { group: splitGroup(state.focused, 'below') }) },
           { label: 'Rename…', action: () => renameFile(f.name) },
+          '-',
+          ...copyPathItems(f.name),
           '-',
           { label: 'Delete', action: () => deleteFile(f.name) },
         ]);
@@ -484,8 +487,7 @@
     if (doc) dropSplit({ kind: 'tab', doc }, g, where);
   }
 
-  function cycleTab(dir) {
-    const g = state.focused;
+  function cycleTab(dir, g = state.focused) {
     if (!g || g.tabs.length < 2) return;
     const i = g.tabs.indexOf(g.active);
     activate(g, g.tabs[(i + dir + g.tabs.length) % g.tabs.length]);
@@ -641,6 +643,7 @@
   function renderTabs(g) {
     const bar = g.tabsEl;
     bar.innerHTML = '';
+    g.el.querySelector('.g-save').classList.toggle('idle', !(g.active && isDirty(g.active)));
     for (const t of g.tabs) {
       const el = document.createElement('div');
       el.className = 'tab' + (t === g.active ? ' active' : '') + (isDirty(t) ? ' dirty' : '') + (t.untitled ? ' untitled' : '');
@@ -684,6 +687,7 @@
           { label: 'Save', hint: 'Ctrl+S', action: () => { activate(g, t); save(); } },
           { label: 'Save As…', hint: 'Ctrl+Shift+S', action: () => { activate(g, t); save(true); } },
           { label: 'Rename…', action: () => renameFile(t.name) },
+          ...(t.untitled ? [] : ['-', ...copyPathItems(t.name)]),
         ]);
       };
 
@@ -745,8 +749,8 @@
   }
 
   // ---------- character limits (in localStorage, per user) ----------
-  // A file without its own limit uses the default: the last limit that was set.
-  // A file whose limit was removed stores 0, meaning "no limit" (not the default).
+  // Each project (user) has a default limit, set from the status bar. A file can
+  // override it with its own limit; 0 means "no limit" for that file.
   const limitsKey = () => 'lm:limits:' + state.user;
   const defaultLimitKey = () => 'lm:limitDefault:' + state.user;
   function getLimits() {
@@ -755,11 +759,12 @@
   const getDefaultLimit = () => parseInt(localStorage.getItem(defaultLimitKey()), 10) || 0;
   const hasOwnLimit = (name) => Object.prototype.hasOwnProperty.call(getLimits(), name);
   const getLimit = (name) => (hasOwnLimit(name) ? getLimits()[name] : getDefaultLimit());
+  const parseLimit = (v) => parseInt(v.replace(/[^0-9]/g, ''), 10) || 0;
   function setLimit(name, n) {
     const all = getLimits();
-    all[name] = n;
+    if (n === null) delete all[name];
+    else all[name] = n;
     localStorage.setItem(limitsKey(), JSON.stringify(all));
-    if (n > 0) localStorage.setItem(defaultLimitKey(), String(n));
   }
   function moveLimit(from, to) {
     const all = getLimits();
@@ -772,23 +777,45 @@
   async function editLimit(g) {
     const t = g.active;
     if (!t) return;
-    const cur = getLimit(t.name);
     const def = getDefaultLimit();
+    const own = hasOwnLimit(t.name) ? getLimits()[t.name] : null;
     const v = await askName({
       title: `Character limit for "${displayName(t)}"`,
-      value: cur ? String(cur) : '5000',
+      value: own === null ? '' : String(own),
       ok: 'Set',
-      hint: (def ? `Files without their own limit use the default (${def.toLocaleString()}). ` : '') +
-        'Setting a limit also makes it the new default. Leave empty or 0 for no limit on this file. ' +
+      hint: 'Leave empty to use the project default (' + (def ? def.toLocaleString() : 'none') +
+        '). Enter 0 for no limit on this file. ' +
         'Counted like OpenReview: length after trimming whitespace at both ends.',
       raw: true,
     });
     if (v === null) return;
-    setLimit(t.name, parseInt(v.replace(/[^0-9]/g, ''), 10) || 0);
-    state.groups.forEach(updateCharCount); // the default may have changed
+    setLimit(t.name, v.trim() === '' ? null : parseLimit(v));
+    updateCharCount(g);
+  }
+
+  async function editDefaultLimit() {
+    const def = getDefaultLimit();
+    const v = await askName({
+      title: `Default character limit for project "${state.user}"`,
+      value: def ? String(def) : '',
+      ok: 'Set',
+      hint: 'Used by every file that has no limit of its own. Leave empty or 0 for none.',
+      raw: true,
+    });
+    if (v === null) return;
+    const n = parseLimit(v);
+    if (n) localStorage.setItem(defaultLimitKey(), String(n));
+    else localStorage.removeItem(defaultLimitKey());
+    state.groups.forEach(updateCharCount);
+  }
+
+  function updateDefaultLimitBtn() {
+    const def = getDefaultLimit();
+    $('limit-btn').textContent = 'Limit: ' + (def ? def.toLocaleString() : 'none');
   }
 
   function updateCharCount(g) {
+    updateDefaultLimitBtn();
     const t = g.active;
     const el = g.el.querySelector('.g-chars');
     if (!t) { el.textContent = ''; return; }
@@ -796,12 +823,13 @@
     const chars = t.content.trim().length;
     const words = (t.content.match(/\S+/g) || []).length;
     const limit = getLimit(t.name);
+    const pct = (n) => { const p = (n / limit) * 100; return p > 0 && p < 1 ? '<1' : String(Math.floor(p)); };
     el.textContent = limit
-      ? `${chars.toLocaleString()} / ${limit.toLocaleString()} chars` + (chars > limit ? ` (${(chars - limit).toLocaleString()} over)` : ` (${(limit - chars).toLocaleString()} left)`)
+      ? `${chars.toLocaleString()} / ${limit.toLocaleString()} chars` + (chars > limit ? ` (${pct(chars - limit)}% over)` : ` (${pct(limit - chars)}% left)`)
       : `${chars.toLocaleString()} chars · ${words.toLocaleString()} words`;
     el.classList.toggle('over', limit > 0 && chars > limit);
-    el.title = (limit ? (hasOwnLimit(t.name) ? 'Limit set for this file. ' : 'Using the default limit (the last one you set). ') : '') +
-      'Characters counted like OpenReview (trimmed). Click to set a character limit.';
+    el.title = (limit ? (hasOwnLimit(t.name) ? 'Limit set for this file. ' : 'Using the project default limit. ') : '') +
+      'Characters counted like OpenReview (trimmed). Click to set a limit for this file.';
     if (g === state.focused) updateStateLabel();
   }
 
@@ -909,7 +937,7 @@
       };
       ul.appendChild(li);
     }
-    $('problems-copy').disabled = $('problems-apply').disabled = !issues.length;
+    $('problems-apply').disabled = !issues.length;
   }
 
   function currentIssues(g) {
@@ -918,6 +946,15 @@
       return null;
     }
     return g.tex.issues;
+  }
+
+  function copyPathItems(name) {
+    const copy = async (p) => { if (await copyText(p)) setStatus('Copied ' + p); };
+    const d = state.dir;
+    return [
+      { label: 'Copy Path', disabled: !d, action: () => copy(d.abs + '/' + name) },
+      { label: 'Copy Relative Path', disabled: !d, action: () => copy(d.rel + '/' + name) },
+    ];
   }
 
   async function copyText(text) {
@@ -938,21 +975,6 @@
     }
   }
 
-  async function copyForOpenReview(g = state.focused) {
-    const t = g && g.active;
-    if (!t) return;
-    const issues = currentIssues(g);
-    if (!issues) return;
-    const text = TexCheck.safeForOpenReview(t.content, issues);
-    if (await copyText(text)) {
-      setStatus(issues.length
-        ? `Copied ${displayName(t)} — fixed ${issues.length} math snippet${issues.length === 1 ? '' : 's'} for OpenReview`
-        : `Copied ${displayName(t)} — ready to paste into OpenReview`, 'ok');
-    } else {
-      setStatus('Copy failed — your browser blocked clipboard access', 'error');
-    }
-  }
-
   function fixInFile(g = state.focused) {
     if (!g || !g.active) return;
     const issues = currentIssues(g);
@@ -969,6 +991,7 @@
   function applyGroupPrefs(g) {
     g.ed.setAttribute('wrap', prefs.wrap ? 'soft' : 'off');
     g.ed.classList.toggle('nowrap', !prefs.wrap);
+    g.ed.spellcheck = prefs.spell; // the browser's own spell checker (red squiggles)
     g.previewPane.classList.toggle('hidden', !prefs.preview);
     g.divider.classList.toggle('hidden', !prefs.preview);
     g.editorPane.style.flex = prefs.preview ? `${prefs.split} 1 0` : '1 1 0';
@@ -977,6 +1000,7 @@
 
   function applyPrefs() {
     $('wrap-btn').textContent = 'Wrap: ' + (prefs.wrap ? 'On' : 'Off');
+    $('spell-btn').textContent = 'Spell: ' + (prefs.spell ? 'On' : 'Off');
     $('files-panel').classList.toggle('hidden', !prefs.explorer);
     $('preview-toggle').classList.toggle('on', prefs.preview);
     $('files-toggle').classList.toggle('on', prefs.explorer);
@@ -1422,6 +1446,25 @@
     ed.addEventListener('focus', () => focusGroup(g));
     g.el.addEventListener('mousedown', () => focusGroup(g));
 
+    // Shift+wheel anywhere in the group (or plain wheel over the tab bar) switches tabs.
+    // Deltas are summed so a trackpad swipe moves one tab per notch, not dozens.
+    let wheelSum = 0, wheelAt = 0;
+    g.el.addEventListener('wheel', (e) => {
+      if (!e.shiftKey && !e.target.closest('.tabbar')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      const now = performance.now();
+      if (now - wheelAt > 200) wheelSum = 0;
+      wheelAt = now;
+      // browsers turn Shift+wheel into horizontal deltas, so use whichever axis moved
+      wheelSum += Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (Math.abs(wheelSum) < 40 && e.deltaMode === 0) return;
+      const dir = Math.sign(wheelSum);
+      wheelSum = 0;
+      focusGroup(g);
+      cycleTab(dir, g);
+    }, { passive: false });
+
     ed.addEventListener('input', () => {
       if (g.mc && !g.mc.applying) exitMulti(g);
       const t = g.active;
@@ -1518,7 +1561,6 @@
     g.divider.addEventListener('dblclick', () => { prefs.split = 0.5; state.groups.forEach(applyGroupPrefs); savePrefs(); });
 
     q('.g-new').onclick = () => newTab(g);
-    q('.g-copy').onclick = () => copyForOpenReview(g);
     q('.g-split').onclick = () => splitDown(g);
     q('.g-save').onclick = () => { focusGroup(g); save(); };
     q('.g-close').onclick = () => closeGroup(g);
@@ -1544,6 +1586,10 @@
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (mod && !e.altKey && k === 's') { e.preventDefault(); save(e.shiftKey); return; }
+    // PgUp/PgDn switch tabs (Ctrl+ too, where the browser lets us; Shift+ still selects)
+    if ((k === 'pageup' || k === 'pagedown') && !e.shiftKey && !e.altKey) {
+      e.preventDefault(); cycleTab(k === 'pagedown' ? 1 : -1); return;
+    }
     if (!e.altKey || mod) return;
     const g = state.focused;
     const actions = {
@@ -1563,9 +1609,10 @@
   $('files-toggle').onclick = () => toggle('explorer');
   $('preview-toggle').onclick = () => toggle('preview');
   $('wrap-btn').onclick = () => toggle('wrap');
+  $('spell-btn').onclick = () => toggle('spell');
+  $('limit-btn').onclick = editDefaultLimit;
   $('files-refresh').onclick = refreshFiles;
   $('problems-close').onclick = () => $('problems').classList.add('hidden');
-  $('problems-copy').onclick = () => copyForOpenReview();
   $('problems-apply').onclick = () => fixInFile();
   window.addEventListener('mathjax-ready', () => state.groups.forEach(updatePreview));
   $('help-btn').onclick = () => $('help').classList.remove('hidden');

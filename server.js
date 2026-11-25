@@ -174,7 +174,12 @@ async function handleApi(req, res, route, url) {
   const user = q.get('user') || body.user;
   if (!validUser(user) || !(await exists(userDir(user)))) return sendJSON(res, 404, { error: 'unknown user' });
 
-  if (route === 'files' && method === 'GET') return sendJSON(res, 200, { files: await listFiles(user) });
+  if (route === 'files' && method === 'GET') {
+    // where the files live on disk, for "Copy Path" (relative to the app folder)
+    const dir = userDir(user);
+    const relDir = path.relative(ROOT, dir).split(path.sep).join('/');
+    return sendJSON(res, 200, { files: await listFiles(user), dir, relDir });
+  }
 
   const name = q.get('name') || body.name;
   if (!validFile(name)) return sendJSON(res, 400, { error: 'invalid file name' });
