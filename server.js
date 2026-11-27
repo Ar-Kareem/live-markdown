@@ -248,6 +248,15 @@ async function handleApi(req, res, route, url, auth) {
     return sendJSON(res, 200, { token: shareToken(user, !!body.reset) });
   }
 
+  if (route === 'users' && method === 'DELETE') {
+    // permanently removes the user: saved files, drafts and their share link
+    if (!auth.admin) return sendJSON(res, 403, { error: 'not allowed' });
+    await fsp.rm(userDir(user), { recursive: true, force: true });
+    await fsp.rm(path.join(TMP_DIR, user), { recursive: true, force: true });
+    if (config.shares[user]) { delete config.shares[user]; writeConfig(config); indexShares(); }
+    return sendJSON(res, 200, { ok: true, users: await listUsers() });
+  }
+
   if (route === 'files' && method === 'GET') {
     // where the files live on disk, for "Copy Path" (relative to the app folder)
     const dir = userDir(user);

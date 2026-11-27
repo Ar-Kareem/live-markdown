@@ -92,12 +92,14 @@
   }
 
   // ---------- modal name prompt ----------
-  function askName({ title, value = '', ok = 'OK', hint = '', raw = false }) {
+  function askName({ title, value = '', ok = 'OK', hint = '', raw = false, danger = false }) {
     return new Promise((resolve) => {
       const modal = $('modal'), input = $('modal-input'), form = $('modal-form');
       $('modal-title').textContent = title;
       $('modal-ok').textContent = ok;
+      $('modal-ok').classList.toggle('danger', danger);
       $('modal-hint').textContent = hint;
+      $('modal-hint').classList.toggle('warn', danger);
       input.value = value;
       modal.classList.remove('hidden');
       input.focus();
@@ -186,6 +188,14 @@
         link.onclick = () => copyUserLink(u);
         row.append(b, link);
         if (admin) {
+          const del = document.createElement('button');
+          del.className = 'user-del';
+          del.title = `Permanently delete "${u}" and all of their files`;
+          del.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.8 10h6.4L12 4M6.8 6.5v5M9.2 6.5v5"/></svg>';
+          del.onclick = () => deleteUser(u);
+          row.appendChild(del);
+        }
+        if (admin) {
           row.oncontextmenu = (e) => {
             e.preventDefault();
             showMenu(e.clientX, e.clientY, [
@@ -222,6 +232,34 @@
       $('user-error').textContent = e.message;
     }
   }
+  // Permanently delete a user: their folder, drafts and share link. You must type the name.
+  async function deleteUser(u) {
+    const n = await (async () => {
+      try { return (await api('files', { query: { user: u } })).files.length; } catch { return null; }
+    })();
+    const v = await askName({
+      title: `Permanently delete "${u}"?`,
+      ok: 'Delete forever',
+      danger: true,
+      raw: true,
+      hint: `⚠ This PERMANENTLY deletes the user "${u}" and ` +
+        (n === null ? 'all of their files' : `all ${n} of their file${n === 1 ? '' : 's'}`) +
+        ` (data/${u}/), their autosaved drafts and their share link. It cannot be undone. ` +
+        `Type ${u} to confirm.`,
+    });
+    if (v === null) return;
+    if (v !== u) { $('user-error').textContent = 'Name did not match — nothing was deleted.'; return; }
+    try {
+      await api('users', { method: 'DELETE', query: { user: u } });
+      for (const k of ['session', 'limits', 'limitDefault', 'expanded']) localStorage.removeItem(`lm:${k}:${u}`);
+      if (localStorage.getItem('lm:user') === u) localStorage.removeItem('lm:user');
+      await showUserScreen();
+      $('user-note').textContent = `Deleted ${u}.`;
+    } catch (e) {
+      $('user-error').textContent = e.message;
+    }
+  }
+
   $('copy-admin-link').onclick = () => copyLink(linkFor(TOKEN), 'admin link');
 
   $('new-user-form').addEventListener('submit', async (ev) => {
@@ -265,7 +303,7 @@
     layoutGroups();
     const focus = state.groups[sess.focused] || state.groups[0];
     for (const g of state.groups) {
-      if (!g.tabs.length) newTab(g);
+      if (!g.tabs.length) activate(g, null, { focus: false });
       else activate(g, g.active, { focus: false });
     }
     focusGroup(focus);
@@ -802,7 +840,7 @@
     activate(to, doc);
   }
 
-  // A group that lost its last tab disappears (unless it's the only one).
+  // A group that lost its last tab disappears. The only group stays, showing an empty state.
   function dropEmptyGroup(g) {
     if (state.groups.length > 1) {
       const i = state.groups.indexOf(g);
@@ -812,7 +850,7 @@
       layoutGroups();
       if (!state.focused) focusGroup(neighbour);
     } else {
-      newTab(g); // like Notepad++: always keep one tab
+      activate(g, null, { focus: false });
     }
   }
 
@@ -1065,6 +1103,7 @@
   function renderGroup(g) {
     if (!g) return;
     const t = g.active;
+    g.el.classList.toggle('empty', !t);
     if (t && g.ed.value !== t.content) { g.ed.value = t.content; scheduleGutter(g); }
     renderTabs(g);
     updateCharCount(g);
@@ -1913,14 +1952,15 @@
     });
     g.divider.addEventListener('dblclick', () => { prefs.split = 0.5; state.groups.forEach(applyGroupPrefs); savePrefs(); });
 
-    q('.g-new').onclick = () => newFile(undefined, g);
+    q('.g-new').onclick = () => newTab(g, state.selDir);
+    q('.group-empty').ondblclick = () => newTab(g, state.selDir);
     q('.g-split').onclick = () => splitDown(g);
     q('.g-save').onclick = () => { focusGroup(g); save(); };
     q('.g-close').onclick = () => closeGroup(g);
     q('.g-chars').onclick = () => editLimit(g);
     q('.g-tex').onclick = () => { focusGroup(g); renderIssuesPanel(); $('problems').classList.remove('hidden'); };
-    g.tabsEl.addEventListener('dblclick', (e) => { if (e.target === g.tabsEl) newFile(undefined, g); });
-    g.tabsEl.parentElement.addEventListener('dblclick', (e) => { if (e.target === g.tabsEl.parentElement || e.target.classList.contains('spacer')) newFile(undefined, g); });
+    g.tabsEl.addEventListener('dblclick', (e) => { if (e.target === g.tabsEl) newTab(g, state.selDir); });
+    g.tabsEl.parentElement.addEventListener('dblclick', (e) => { if (e.target === g.tabsEl.parentElement || e.target.classList.contains('spacer')) newTab(g, state.selDir); });
 
     // double-click in the preview: jump to that spot in the editor
     g.previewPane.addEventListener('dblclick', (e) => {
