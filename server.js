@@ -17,24 +17,51 @@ const PORT = parseInt(process.env.PORT || '32430', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_BODY = 20 * 1024 * 1024;
 
-// ---------- password ----------
-function loadPassword() {
-  if (process.env.LM_PASSWORD) return process.env.LM_PASSWORD;
-  try {
-    const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-    if (cfg.password) return cfg.password;
-  } catch (_) { /* create below */ }
-  const password = crypto.randomBytes(32).toString('base64url');
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify({ password }, null, 2) + '\n', { mode: 0o600 });
-  return password;
+// ---------- passwords ----------
+// config.json: { password, shares: { user: token } }
+// `password` is the admin password (all users). Each share token opens one user only,
+// and is random, so it tells nothing about the admin password.
+function readConfig() {
+  try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { return {}; }
 }
-const PASSWORD = loadPassword();
-const PASSWORD_BUF = Buffer.from(PASSWORD);
+function writeConfig(cfg) {
+  const tmp = CONFIG_FILE + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, CONFIG_FILE);
+}
+const config = readConfig();
+config.shares = config.shares || {};
+if (!process.env.LM_PASSWORD && !config.password) {
+  config.password = crypto.randomBytes(32).toString('base64url');
+  writeConfig(config);
+}
+const PASSWORD = process.env.LM_PASSWORD || config.password;
 
-function checkPassword(candidate) {
-  const buf = Buffer.from(candidate || '');
-  if (buf.length !== PASSWORD_BUF.length) return false;
-  return crypto.timingSafeEqual(buf, PASSWORD_BUF);
+const newToken = () => crypto.randomBytes(32).toString('base64url');
+const hashToken = (t) => crypto.createHash('sha256').update(String(t)).digest();
+const ADMIN_HASH = hashToken(PASSWORD);
+let shareByHash = new Map(); // sha256(token) hex -> user
+function indexShares() {
+  shareByHash = new Map(Object.entries(config.shares).map(([u, t]) => [hashToken(t).toString('hex'), u]));
+}
+indexShares();
+
+// -> { admin: true } | { admin: false, user } | null
+function authenticate(token) {
+  if (!token) return null;
+  const h = hashToken(token);
+  if (crypto.timingSafeEqual(h, ADMIN_HASH)) return { admin: true, user: null };
+  const user = shareByHash.get(h.toString('hex'));
+  return user ? { admin: false, user } : null;
+}
+
+function shareToken(user, reset) {
+  if (reset || !config.shares[user]) {
+    config.shares[user] = newToken();
+    writeConfig(config);
+    indexShares();
+  }
+  return config.shares[user];
 }
 
 // ---------- name validation ----------
@@ -42,11 +69,17 @@ const USER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const FILE_RE = /^[A-Za-z0-9_][A-Za-z0-9 _.()-]{0,127}$/;
 
 function validUser(u) { return typeof u === 'string' && USER_RE.test(u) && !u.includes('..'); }
-function validFile(f) { return typeof f === 'string' && FILE_RE.test(f) && !f.includes('..'); }
+function validName(f) { return typeof f === 'string' && FILE_RE.test(f) && !f.includes('..'); }
+// a file or folder inside the user's folder: "notes.md", "reviews/paper-1/rebuttal.md"
+function validFile(p) {
+  if (typeof p !== 'string' || p.length > 512) return false;
+  const parts = p.split('/');
+  return parts.length <= 10 && parts.every(validName);
+}
 
 function userDir(u) { return path.join(DATA_DIR, u); }
-function savedPath(u, f) { return path.join(DATA_DIR, u, f); }
-function draftPath(u, f) { return path.join(TMP_DIR, u, f); }
+function savedPath(u, f) { return path.join(DATA_DIR, u, ...f.split('/')); }
+function draftPath(u, f) { return path.join(TMP_DIR, u, ...f.split('/')); }
 
 async function exists(p) {
   try { await fsp.access(p); return true; } catch { return false; }
@@ -62,8 +95,14 @@ async function writeAtomic(p, content) {
 }
 
 // ---------- http helpers ----------
+// Plain "Locked." page. At "/" (the app hides its password from the address bar)
+// it reopens the app with the last password used in this browser, if there is one.
 const LOCKED_HTML = '<!doctype html><html><head><meta charset="utf-8"><title>Locked</title>' +
-  '<meta name="robots" content="noindex"></head><body>Locked.</body></html>';
+  '<meta name="robots" content="noindex"><script>(function(){try{' +
+  'var t=localStorage.getItem("lm:token");if(!t)return;' +
+  'if(location.pathname==="/")location.replace("/"+encodeURIComponent(t)+"/"+location.hash);' +
+  'else if(location.pathname.indexOf("/"+encodeURIComponent(t)+"/")===0){localStorage.removeItem("lm:token");history.replaceState(null,"","/");}' +
+  '}catch(e){}})()</script></head><body>Locked.</body></html>';
 
 function send(res, status, body, type = 'text/plain; charset=utf-8', extra = {}) {
   res.writeHead(status, {
@@ -136,33 +175,61 @@ async function listUsers() {
   return ents.filter((e) => e.isDirectory() && validUser(e.name)).map((e) => e.name).sort();
 }
 
+// Files (saved and/or with a draft) and folders, as paths relative to the user's folder.
 async function listFiles(user) {
-  const dir = userDir(user);
   const out = new Map();
-  const add = async (d, kind) => {
+  const folders = new Set();
+  const walk = async (root, rel, kind, depth) => {
     let ents = [];
-    try { ents = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
+    try { ents = await fsp.readdir(path.join(root, ...rel), { withFileTypes: true }); } catch { return; }
     for (const e of ents) {
-      if (!e.isFile() || !validFile(e.name) || e.name.endsWith('.tmp')) continue;
-      const st = await fsp.stat(path.join(d, e.name));
-      const cur = out.get(e.name) || { name: e.name, saved: false, draft: false, mtime: 0, size: 0 };
+      if (!validName(e.name)) continue;
+      const name = [...rel, e.name].join('/');
+      if (e.isDirectory()) {
+        if (kind === 'saved') folders.add(name);
+        if (depth < 9) await walk(root, [...rel, e.name], kind, depth + 1);
+        continue;
+      }
+      if (!e.isFile() || e.name.endsWith('.tmp')) continue;
+      const cur = out.get(name) || { name, saved: false, draft: false, mtime: 0, size: 0 };
       cur[kind] = true;
-      if (kind === 'saved') { cur.mtime = st.mtimeMs; cur.size = st.size; }
-      out.set(e.name, cur);
+      if (kind === 'saved') {
+        const st = await fsp.stat(path.join(root, ...rel, e.name));
+        cur.mtime = st.mtimeMs; cur.size = st.size;
+      }
+      out.set(name, cur);
+      // a draft inside a folder keeps the folder visible
+      for (let i = 1; i < rel.length + 1; i++) folders.add(rel.slice(0, i).join('/'));
     }
   };
-  await add(dir, 'saved');
-  await add(path.join(TMP_DIR, user), 'draft');
-  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+  await walk(userDir(user), [], 'saved', 0);
+  await walk(path.join(TMP_DIR, user), [], 'draft', 0);
+  return {
+    files: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    folders: [...folders].sort(),
+  };
 }
 
-async function handleApi(req, res, route, url) {
+// Remove empty folders left in the drafts dir (they are not shown, but keep tmp tidy).
+async function pruneEmpty(dir, stop) {
+  while (dir !== stop && dir.startsWith(stop + path.sep)) {
+    try { await fsp.rmdir(dir); } catch { return; }
+    dir = path.dirname(dir);
+  }
+}
+
+async function handleApi(req, res, route, url, auth) {
   const q = url.searchParams;
   const method = req.method;
 
-  if (route === 'users' && method === 'GET') return sendJSON(res, 200, { users: await listUsers() });
+  if (route === 'users' && method === 'GET') {
+    // a user link only ever sees its own user
+    const users = auth.admin ? await listUsers() : [auth.user];
+    return sendJSON(res, 200, { users, admin: auth.admin, me: auth.user });
+  }
 
   if (route === 'users' && method === 'POST') {
+    if (!auth.admin) return sendJSON(res, 403, { error: 'not allowed' });
     const { user } = await readBody(req);
     if (!validUser(user)) return sendJSON(res, 400, { error: 'invalid username (letters, digits, _ . -)' });
     await fsp.mkdir(userDir(user), { recursive: true });
@@ -172,17 +239,37 @@ async function handleApi(req, res, route, url) {
   // Everything below needs an existing user.
   const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
   const user = q.get('user') || body.user;
+  if (!auth.admin && user !== auth.user) return sendJSON(res, 403, { error: 'not allowed' });
   if (!validUser(user) || !(await exists(userDir(user)))) return sendJSON(res, 404, { error: 'unknown user' });
+
+  if (route === 'share' && method === 'POST') {
+    // a link that opens only this user's project
+    if (!auth.admin) return sendJSON(res, 403, { error: 'not allowed' });
+    return sendJSON(res, 200, { token: shareToken(user, !!body.reset) });
+  }
 
   if (route === 'files' && method === 'GET') {
     // where the files live on disk, for "Copy Path" (relative to the app folder)
     const dir = userDir(user);
     const relDir = path.relative(ROOT, dir).split(path.sep).join('/');
-    return sendJSON(res, 200, { files: await listFiles(user), dir, relDir });
+    return sendJSON(res, 200, { ...(await listFiles(user)), dir, relDir });
   }
 
   const name = q.get('name') || body.name;
   if (!validFile(name)) return sendJSON(res, 400, { error: 'invalid file name' });
+
+  if (route === 'folder' && method === 'POST') {
+    if (await exists(savedPath(user, name))) return sendJSON(res, 409, { error: 'already exists' });
+    await fsp.mkdir(savedPath(user, name), { recursive: true });
+    return sendJSON(res, 200, { ok: true });
+  }
+
+  if (route === 'folder' && method === 'DELETE') {
+    // the folder and everything in it, saved files and drafts
+    await fsp.rm(savedPath(user, name), { recursive: true, force: true });
+    await fsp.rm(draftPath(user, name), { recursive: true, force: true });
+    return sendJSON(res, 200, { ok: true });
+  }
 
   if (route === 'file' && method === 'GET') {
     const saved = await readOrNull(savedPath(user, name));
@@ -194,6 +281,7 @@ async function handleApi(req, res, route, url) {
   if (route === 'file' && method === 'DELETE') {
     await fsp.rm(savedPath(user, name), { force: true });
     await fsp.rm(draftPath(user, name), { force: true });
+    await pruneEmpty(path.dirname(draftPath(user, name)), path.join(TMP_DIR, user));
     return sendJSON(res, 200, { ok: true });
   }
 
@@ -201,6 +289,7 @@ async function handleApi(req, res, route, url) {
     if (typeof body.content !== 'string') return sendJSON(res, 400, { error: 'content required' });
     await writeAtomic(savedPath(user, name), body.content);
     await fsp.rm(draftPath(user, name), { force: true });
+    await pruneEmpty(path.dirname(draftPath(user, name)), path.join(TMP_DIR, user));
     return sendJSON(res, 200, { ok: true, savedAt: Date.now() });
   }
 
@@ -212,8 +301,10 @@ async function handleApi(req, res, route, url) {
 
   if (route === 'draft' && method === 'POST') {
     // content === null clears the draft (editor matches the saved file again)
-    if (body.content === null) await fsp.rm(draftPath(user, name), { force: true });
-    else if (typeof body.content === 'string') await writeAtomic(draftPath(user, name), body.content);
+    if (body.content === null) {
+      await fsp.rm(draftPath(user, name), { force: true });
+      await pruneEmpty(path.dirname(draftPath(user, name)), path.join(TMP_DIR, user));
+    } else if (typeof body.content === 'string') await writeAtomic(draftPath(user, name), body.content);
     else return sendJSON(res, 400, { error: 'content required' });
     return sendJSON(res, 200, { ok: true, draftAt: Date.now() });
   }
@@ -222,6 +313,7 @@ async function handleApi(req, res, route, url) {
     const to = body.to;
     if (!validFile(to)) return sendJSON(res, 400, { error: 'invalid new name' });
     if (to === name) return sendJSON(res, 200, { ok: true });
+    if (to.startsWith(name + '/')) return sendJSON(res, 400, { error: 'cannot move a folder into itself' });
     if (await exists(savedPath(user, to)) || await exists(draftPath(user, to))) {
       return sendJSON(res, 409, { error: 'a file with that name already exists' });
     }
@@ -231,6 +323,7 @@ async function handleApi(req, res, route, url) {
         await fsp.rename(fn(user, name), fn(user, to));
       }
     }
+    await pruneEmpty(path.dirname(draftPath(user, name)), path.join(TMP_DIR, user));
     return sendJSON(res, 200, { ok: true });
   }
 
@@ -243,8 +336,8 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const parts = url.pathname.split('/'); // ['', token, ...rest]
     const token = decodeURIComponent(parts[1] || '');
-
-    if (!checkPassword(token)) return locked(res);
+    const auth = authenticate(token);
+    if (!auth) return locked(res);
 
     if (parts.length === 2) {
       // /<token> -> /<token>/ so relative URLs resolve correctly
@@ -254,10 +347,12 @@ const server = http.createServer(async (req, res) => {
 
     const rel = parts.slice(2).join('/');
     if (rel === '' || rel === 'index.html') {
-      const html = await fsp.readFile(path.join(ROOT, 'public', 'index.html'));
+      // <base> keeps relative URLs working after the app removes the password from the address bar
+      const html = (await fsp.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8'))
+        .replace('<head>', `<head>\n  <base href="/${encodeURIComponent(token)}/">`);
       return send(res, 200, html, 'text/html; charset=utf-8');
     }
-    if (rel.startsWith('api/')) return await handleApi(req, res, rel.slice(4), url);
+    if (rel.startsWith('api/')) return await handleApi(req, res, rel.slice(4), url, auth);
     return await serveStatic(res, rel);
   } catch (err) {
     console.error(err);

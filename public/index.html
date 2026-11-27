@@ -13,11 +13,16 @@
   <div id="user-screen" class="screen hidden">
     <div class="user-card">
       <h1>Who are you?</h1>
+      <div id="admin-link" class="admin-link hidden">
+        <span>Admin link (all users)</span>
+        <button type="button" id="copy-admin-link">Copy link</button>
+      </div>
       <div id="user-list" class="user-list"></div>
       <form id="new-user-form" class="new-user">
         <input id="new-user-name" placeholder="new username" autocomplete="off" spellcheck="false">
         <button type="submit">Add user</button>
       </form>
+      <div id="user-note" class="muted"></div>
       <div id="user-error" class="error"></div>
     </div>
   </div>
@@ -34,6 +39,7 @@
           <span>Explorer</span>
           <span>
             <button id="files-new" class="icon-btn small" title="New file (Alt+N)">＋</button>
+            <button id="files-new-folder" class="icon-btn small" title="New folder"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z"/><path d="M8 7.5v4M6 9.5h4"/></svg></button>
             <button id="files-refresh" class="icon-btn small" title="Refresh">⟳</button>
           </span>
         </div>
@@ -132,6 +138,9 @@
         <tr><td>Drag a tab</td><td>Reorder; onto another editor to move it; onto an editor's top/bottom edge to split</td></tr>
         <tr><td>Double-click tab bar</td><td>New tab</td></tr>
         <tr><td>Double-click tab</td><td>Rename</td></tr>
+        <tr><td>Double-click the preview</td><td>Jump to that spot in the editor</td></tr>
+        <tr><td>Double-click empty space in the explorer</td><td>New file</td></tr>
+        <tr><td>Drag a file onto a folder</td><td>Move it there</td></tr>
         <tr><td>Middle-click tab</td><td>Close</td></tr>
         <tr><td>Right-click tab</td><td>More actions</td></tr>
       </table>

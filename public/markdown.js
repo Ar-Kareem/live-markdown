@@ -66,6 +66,7 @@
   // MathJax must not run concurrently, so renders are serialized. Each preview
   // element keeps only its newest pending source.
   const pending = new Map(); // target element -> src
+  const shown = new WeakMap(); // target element -> src it currently shows
   let running = false;
 
   async function pump() {
@@ -78,6 +79,7 @@
       const MJ = window.MathJax;
       if (MJ && MJ.typesetClear) MJ.typesetClear([target]);
       target.innerHTML = html;
+      shown.set(target, src);
       if (MJ && MJ.startup && MJ.startup.promise) {
         try {
           await MJ.startup.promise;
@@ -179,11 +181,104 @@
     return out + src.slice(last);
   }
 
+  // ---- preview position -> source position (double-click in the preview) ----
+  // Every top-level block of the preview comes from one top-level markdown token. Rendering
+  // the tokens one at a time tells how many blocks each makes, so each block gets its source range.
+  const significant = (nodes) => Array.from(nodes).filter((n) => n.nodeType === 1 || (n.nodeType === 3 && n.textContent.trim()));
+  function blockRanges(src, target) {
+    try {
+      const tokens = window.marked.lexer(src);
+      const blocks = significant(target.childNodes);
+      const tpl = document.createElement('template');
+      const out = [];
+      let pos = 0;
+      for (const t of tokens) {
+        const start = src.indexOf(t.raw, pos);
+        if (start < 0) return null;
+        pos = start + t.raw.length;
+        if (t.type === 'space' || t.type === 'def') continue;
+        tpl.innerHTML = DOMPurify.sanitize(window.marked.parser([t]));
+        for (let i = significant(tpl.content.childNodes).length; i > 0; i--) {
+          out.push({ node: blocks[out.length], start, end: pos });
+        }
+      }
+      return out.length === blocks.length ? out : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function caretAt(x, y) {
+    if (document.caretPositionFromPoint) {
+      const p = document.caretPositionFromPoint(x, y);
+      return p && { node: p.offsetNode, offset: p.offset };
+    }
+    const r = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y);
+    return r && { node: r.startContainer, offset: r.startOffset };
+  }
+
+  const occurrences = (text, word) => {
+    const out = [];
+    for (let i = text.indexOf(word); i >= 0; i = text.indexOf(word, i + 1)) out.push(i);
+    return out;
+  };
+
+  // Source range {start, end} for a point in the preview `target`, or null.
+  // `el` is the clicked element, `word` the text the double-click selected.
+  function previewToSource(target, x, y, el, word) {
+    const src = shown.get(target);
+    if (src == null) return null;
+    const blocks = blockRanges(src, target);
+    const inBlock = (n) => blocks && blocks.find((b) => b.node === n || b.node.contains(n));
+    const whole = { node: target, start: 0, end: src.length };
+
+    // a formula: the n-th typeset formula in the block is the n-th $…$ / $$…$$ in its source
+    const mjx = el && el.closest && el.closest('mjx-container');
+    if (mjx) {
+      const b = inBlock(mjx) || whole;
+      const all = Array.from(b.node.querySelectorAll ? b.node.querySelectorAll('mjx-container') : []);
+      const maths = findMath(src).filter((m) => (m.delim === '$' || m.delim === '$$') && m.start >= b.start && m.end <= b.end);
+      const i = all.indexOf(mjx);
+      if (i >= 0 && maths.length === all.length) {
+        const m = maths[i];
+        return { start: m.start + m.delim.length, end: m.end - m.delim.length };
+      }
+      return { start: b.start, end: b.start };
+    }
+
+    const caret = caretAt(x, y);
+    if (!caret || !target.contains(caret.node)) return null;
+    const b = inBlock(caret.node) || whole;
+    const seg = src.slice(b.start, b.end);
+    const pre = document.createRange();
+    pre.setStart(b.node, 0);
+    pre.setEnd(caret.node, caret.offset);
+    const before = pre.toString().length;
+    const text = b.node.textContent || '';
+    const guess = b.start + Math.round((before / (text.length || 1)) * seg.length);
+    if (word) {
+      // the k-th occurrence of the word in the block's text is (usually) the k-th in its source
+      const inText = occurrences(text, word);
+      const inSrc = occurrences(seg, word);
+      if (inSrc.length) {
+        let k = inText.findIndex((i) => before >= i && before <= i + word.length);
+        if (k < 0) k = inText.findIndex((i) => i >= before);
+        let at;
+        if (inText.length === inSrc.length && k >= 0) at = b.start + inSrc[k];
+        else at = b.start + inSrc.reduce((best, i) => (Math.abs(b.start + i - guess) < Math.abs(b.start + best - guess) ? i : best));
+        return { start: at, end: at + word.length };
+      }
+    }
+    return { start: guess, end: guess };
+  }
+
   let onIssues = null;
   window.TexCheck = {
     findMath, safeForOpenReview,
     onIssues(fn) { onIssues = fn; },
   };
+
+  window.previewToSource = previewToSource;
 
   window.renderMarkdown = function (src, target) {
     pending.set(target, src);

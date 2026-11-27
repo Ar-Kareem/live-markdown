@@ -2,6 +2,14 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+
+  // The password is only in the address bar until the app has loaded. The server adds a
+  // <base href="/<password>/"> so relative URLs keep working; the password is remembered so
+  // that opening the bare site address ("/") brings you back here.
+  const TOKEN = decodeURIComponent(new URL(document.baseURI).pathname.split('/')[1] || '');
+  try { localStorage.setItem('lm:token', TOKEN); } catch (_) { /* private mode */ }
+  history.replaceState(null, '', '/' + location.hash);
+  const linkFor = (token) => location.origin + '/' + encodeURIComponent(token) + '/';
   const AUTOSAVE_MS = 800;
   const TAB_MIME = 'application/x-lm-tab';
   const FILE_MIME = 'application/x-lm-file';
@@ -14,12 +22,16 @@
     groups: [],    // { el, ed, gutter, mirror, preview, tabsEl, tabs: [doc], active: doc|null, size, tex }
     focused: null, // group
     files: [],
+    folders: [],
+    selDir: '',      // explorer folder new files go into ('' = top level)
+    admin: false,
   };
 
   const prefs = Object.assign(
-    { wrap: true, spell: true, preview: true, explorer: false, split: 0.5 },
+    { wrap: true, spell: true, preview: true, explorer: true, split: 0.5 },
     (() => { try { return JSON.parse(localStorage.getItem('lm:prefs')) || {}; } catch { return {}; } })(),
   );
+  if (!prefs.v) { prefs.explorer = true; prefs.v = 2; } // the explorer is now shown by default
   const savePrefs = () => localStorage.setItem('lm:prefs', JSON.stringify(prefs));
 
   const allDocs = () => state.groups.flatMap((g) => g.tabs);
@@ -27,8 +39,14 @@
   const findDoc = (name) => allDocs().find((d) => d.name === name) || null;
   const focusedDoc = () => (state.focused ? state.focused.active : null);
   const isDirty = (t) => (t.untitled ? t.content !== '' : t.content !== t.saved);
-  const displayName = (t) => (t.untitled ? t.name.replace(/\.md$/, '') : t.name);
-  const nameTaken = (n) => state.files.some((f) => f.name === n) || allDocs().some((t) => t.name === n);
+  // names are paths inside the user's folder: "notes.md", "reviews/rebuttal.md"
+  const dirOf = (n) => (n.includes('/') ? n.slice(0, n.lastIndexOf('/')) : '');
+  const baseOf = (n) => n.slice(n.lastIndexOf('/') + 1);
+  const joinPath = (dir, n) => (dir ? dir + '/' + n : n);
+  const inDir = (n, dir) => n === dir || n.startsWith(dir + '/');
+  const displayName = (t) => (t.untitled ? baseOf(t.name).replace(/\.md$/, '') : baseOf(t.name));
+  const nameTaken = (n) => state.files.some((f) => f.name === n) || allDocs().some((t) => t.name === n) ||
+    state.folders.includes(n);
 
   // ---------- API ----------
   async function api(route, { method = 'GET', query = {}, body } = {}) {
@@ -84,8 +102,9 @@
       modal.classList.remove('hidden');
       input.focus();
       // like VS Code: preselect the base name, not the extension
+      const from = value.lastIndexOf('/') + 1;
       const dot = value.lastIndexOf('.');
-      input.setSelectionRange(0, dot > 0 ? dot : value.length);
+      input.setSelectionRange(from, dot > from ? dot : value.length);
 
       const done = (result) => {
         modal.classList.add('hidden');
@@ -146,21 +165,64 @@
     const list = $('user-list');
     list.innerHTML = '<div class="muted">Loading…</div>';
     try {
-      const { users } = await api('users');
+      const { users, admin } = await api('users');
+      state.admin = admin;
+      // only the admin link can see every user, add users and hand out links
+      $('admin-link').classList.toggle('hidden', !admin);
+      $('new-user-form').classList.toggle('hidden', !admin);
       list.innerHTML = '';
       if (!users.length) list.innerHTML = '<div class="muted">No users yet — add one below.</div>';
       for (const u of users) {
+        const row = document.createElement('div');
+        row.className = 'user-row';
         const b = document.createElement('button');
         b.className = 'user-item';
         b.textContent = u;
         b.onclick = () => selectUser(u);
-        list.appendChild(b);
+        const link = document.createElement('button');
+        link.className = 'user-link';
+        link.textContent = 'Copy link';
+        link.title = `Copy a link that opens only "${u}" (it does not reveal the admin link)`;
+        link.onclick = () => copyUserLink(u);
+        row.append(b, link);
+        if (admin) {
+          row.oncontextmenu = (e) => {
+            e.preventDefault();
+            showMenu(e.clientX, e.clientY, [
+              { label: 'Copy Link for This User', action: () => copyUserLink(u) },
+              { label: 'Reset Link…', action: () => copyUserLink(u, true) },
+            ]);
+          };
+        }
+        list.appendChild(row);
       }
     } catch (e) {
       list.innerHTML = '';
       $('user-error').textContent = e.message;
     }
   }
+
+  async function copyLink(url, what) {
+    const ok = await copyText(url);
+    $('user-error').textContent = '';
+    if (!ok) $('user-error').textContent = 'Copy failed — your browser blocked clipboard access';
+    else setStatus('Copied ' + what);
+    const note = $('user-note');
+    if (note) { note.textContent = ok ? 'Copied ' + what + '.' : ''; clearTimeout(note.timer); note.timer = setTimeout(() => { note.textContent = ''; }, 3000); }
+  }
+
+  // A link that opens one user's project only. Its password is random and separate from the admin one.
+  async function copyUserLink(u, reset = false) {
+    if (!state.admin) return copyLink(linkFor(TOKEN), `link for ${u}`); // a user link can only share itself
+    if (reset && !confirm(`Make a new link for "${u}"?\n\nThe old link for "${u}" will stop working.`)) return;
+    try {
+      const { token } = await api('share', { method: 'POST', body: { user: u, reset } });
+      await copyLink(linkFor(token), (reset ? 'new ' : '') + `link for ${u}`);
+    } catch (e) {
+      $('user-error').textContent = e.message;
+    }
+  }
+  $('copy-admin-link').onclick = () => copyLink(linkFor(TOKEN), 'admin link');
 
   $('new-user-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -181,6 +243,7 @@
     state.groups = [];
     state.focused = null;
     state.user = u;
+    state.selDir = '';
     localStorage.setItem('lm:user', u);
     $('user-btn').textContent = u;
     $('user-screen').classList.add('hidden');
@@ -218,60 +281,329 @@
   // ---------- explorer ----------
   async function refreshFiles() {
     try {
-      const { files, dir, relDir } = await api('files', { query: { user: state.user } });
+      const { files, folders, dir, relDir } = await api('files', { query: { user: state.user } });
       state.files = files;
+      state.folders = folders || [];
       state.dir = { abs: dir, rel: relDir };
+      if (state.selDir && !state.folders.includes(state.selDir)) state.selDir = '';
     } catch (e) {
       setStatus(e.message, 'error');
     }
     renderFileList();
   }
 
+  // open folders, per user
+  const expandedKey = () => 'lm:expanded:' + state.user;
+  function getExpanded() {
+    try { return new Set(JSON.parse(localStorage.getItem(expandedKey())) || []); } catch { return new Set(); }
+  }
+  function setExpanded(set) { localStorage.setItem(expandedKey(), JSON.stringify([...set])); }
+  function expandTo(dir) {
+    const set = getExpanded();
+    for (let d = dir; d; d = dirOf(d)) set.add(d);
+    setExpanded(set);
+  }
+
+  // Inline name box in the explorer (VS Code style), used for new files and new folders.
+  // { kind: 'doc', doc } names an untitled tab; { kind: 'folder', dir } makes a folder in dir.
+  let inline = null;
+  let renderingList = false;
+
+  function startInline(spec, value) {
+    finishInline(false);
+    const input = document.createElement('input');
+    input.className = 'file-rename';
+    input.spellcheck = false;
+    input.value = value;
+    inline = { ...spec, input };
+    input.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); finishInline(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finishInline(false); }
+    };
+    input.onblur = () => { if (!renderingList && inline && inline.input === input) finishInline(true); };
+    input.onclick = (e) => e.stopPropagation();
+    if (!prefs.explorer) toggle('explorer');
+    expandTo(spec.kind === 'doc' ? dirOf(spec.doc.name) : spec.dir);
+    renderFileList();
+    input.focus();
+    // like VS Code: select the name, not the extension
+    const dot = value.lastIndexOf('.');
+    input.setSelectionRange(0, dot > 0 ? dot : value.length);
+  }
+
+  async function finishInline(commit) {
+    const it = inline;
+    if (!it) return;
+    inline = null;
+    const value = it.input.value.trim();
+    renderFileList();
+    if (it.kind === 'doc') {
+      const doc = it.doc;
+      const g = groupOf(doc);
+      if (g) { g.ed.focus(); }
+      if (!commit || !value || !g) return; // stays an untitled tab
+      const target = joinPath(dirOf(doc.name), normalizeName(value));
+      if (target === doc.name) return;
+      if (nameTaken(target)) {
+        setStatus(`"${target}" already exists`, 'error');
+        return startInline(it, value);
+      }
+      await saveDocAs(doc, target);
+    } else if (commit && value) {
+      const target = joinPath(it.dir, value);
+      try {
+        if (nameTaken(target)) throw new Error(`"${target}" already exists`);
+        await api('folder', { method: 'POST', body: { user: state.user, name: target } });
+        state.selDir = target;
+        expandTo(target);
+        await refreshFiles();
+      } catch (e) {
+        setStatus(e.message, 'error');
+      }
+      if (state.focused) state.focused.ed.focus();
+    } else if (state.focused) {
+      state.focused.ed.focus();
+    }
+  }
+
+  // New file: an untitled tab, with its name ready to edit in the explorer.
+  // Leaving the name as is keeps it untitled (autosaved as a draft until you save it).
+  function newFile(dir = state.selDir, g = state.focused) {
+    const doc = newTab(g, dir);
+    startInline({ kind: 'doc', doc }, baseOf(doc.name));
+  }
+
+  function newFolder(dir = state.selDir) {
+    startInline({ kind: 'folder', dir }, '');
+  }
+
   function renderFileList() {
     const ul = $('file-list');
+    renderingList = true;
     ul.innerHTML = '';
-    if (!state.files.length) {
-      ul.innerHTML = '<li class="muted">No files yet.</li>';
-      return;
-    }
     const cur = focusedDoc();
-    for (const f of state.files) {
+    const expanded = getExpanded();
+
+    // everything to show: files on disk, open untitled tabs, folders
+    const files = state.files.slice();
+    for (const d of allDocs()) {
+      if (!files.some((f) => f.name === d.name)) files.push({ name: d.name, saved: false, draft: false, mtime: 0 });
+    }
+    const folders = new Set(state.folders);
+    for (const f of files) for (let d = dirOf(f.name); d; d = dirOf(d)) folders.add(d);
+    const kids = (dir) => ({
+      folders: [...folders].filter((d) => dirOf(d) === dir).sort((a, b) => a.localeCompare(b)),
+      files: files.filter((f) => dirOf(f.name) === dir).sort((a, b) => baseOf(a.name).localeCompare(baseOf(b.name))),
+    });
+
+    const row = (depth, cls) => {
       const li = document.createElement('li');
-      li.className = 'file-item' + (cur && f.name === cur.name ? ' active' : '') +
-        (findDoc(f.name) ? ' open' : '') + (f.saved ? '' : ' untitled');
+      li.className = 'file-item ' + cls;
+      li.style.paddingLeft = (8 + depth * 12) + 'px';
+      const tw = document.createElement('span');
+      tw.className = 'twisty';
+      li.appendChild(tw);
+      return li;
+    };
+    const label = (text, title) => {
       const name = document.createElement('span');
       name.className = 'file-name';
-      name.textContent = f.name;
-      name.title = f.saved ? 'Saved ' + new Date(f.mtime).toLocaleString() : 'Never saved (autosaved draft only)';
-      li.appendChild(name);
-      if (f.draft) {
-        const dot = document.createElement('span');
-        dot.className = 'bubble';
-        dot.title = 'Has unsaved autosaved changes';
-        li.appendChild(dot);
+      name.textContent = text;
+      if (title) name.title = title;
+      return name;
+    };
+
+    const renderDir = (dir, depth) => {
+      if (inline && inline.kind === 'folder' && inline.dir === dir) {
+        const li = row(depth, 'folder');
+        li.firstChild.textContent = '▸';
+        li.appendChild(inline.input);
+        ul.appendChild(li);
       }
-      li.draggable = true;
-      li.ondragstart = (e) => {
-        drag = { kind: 'file', name: f.name };
-        e.dataTransfer.setData(FILE_MIME, f.name);
-        e.dataTransfer.effectAllowed = 'copyMove';
-      };
-      li.ondragend = endDrag;
-      li.onclick = () => openFile(f.name);
-      li.oncontextmenu = (e) => {
-        e.preventDefault();
-        showMenu(e.clientX, e.clientY, [
-          { label: 'Open', action: () => openFile(f.name) },
-          { label: 'Open in Split Below', action: () => openFile(f.name, { group: splitGroup(state.focused, 'below') }) },
-          { label: 'Rename…', action: () => renameFile(f.name) },
-          '-',
-          ...copyPathItems(f.name),
-          '-',
-          { label: 'Delete', action: () => deleteFile(f.name) },
-        ]);
-      };
-      ul.appendChild(li);
+      const k = kids(dir);
+      for (const d of k.folders) {
+        const open = expanded.has(d);
+        const li = row(depth, 'folder' + (state.selDir === d ? ' selected' : ''));
+        li.firstChild.textContent = open ? '▾' : '▸';
+        li.appendChild(label(baseOf(d), d));
+        li.onclick = () => {
+          const set = getExpanded();
+          if (set.has(d)) set.delete(d); else set.add(d);
+          setExpanded(set);
+          state.selDir = d;
+          renderFileList();
+        };
+        li.oncontextmenu = (e) => {
+          e.preventDefault();
+          state.selDir = d;
+          renderFileList();
+          showMenu(e.clientX, e.clientY, [
+            { label: 'New File', action: () => newFile(d) },
+            { label: 'New Folder', action: () => newFolder(d) },
+            '-',
+            { label: 'Rename…', action: () => renameFolder(d) },
+            ...copyPathItems(d),
+            '-',
+            { label: 'Delete', action: () => deleteFolder(d) },
+          ]);
+        };
+        wireFolderDrop(li, d);
+        ul.appendChild(li);
+        if (open) renderDir(d, depth + 1);
+      }
+      for (const f of k.files) {
+        const doc = findDoc(f.name);
+        const untitled = doc ? doc.untitled : !f.saved;
+        const li = row(depth, (cur && f.name === cur.name ? ' active' : '') + (doc ? ' open' : '') + (untitled ? ' untitled' : ''));
+        if (inline && inline.kind === 'doc' && inline.doc.name === f.name) {
+          li.appendChild(inline.input);
+          ul.appendChild(li);
+          continue;
+        }
+        li.appendChild(label(baseOf(f.name),
+          f.saved ? f.name + ' — saved ' + new Date(f.mtime).toLocaleString() : f.name + ' — never saved (autosaved draft only)'));
+        if (f.draft) {
+          const dot = document.createElement('span');
+          dot.className = 'bubble';
+          dot.title = 'Has unsaved autosaved changes';
+          li.appendChild(dot);
+        }
+        li.draggable = true;
+        li.ondragstart = (e) => {
+          drag = { kind: 'file', name: f.name };
+          e.dataTransfer.setData(FILE_MIME, f.name);
+          e.dataTransfer.effectAllowed = 'copyMove';
+        };
+        li.ondragend = endDrag;
+        li.onclick = () => { state.selDir = dirOf(f.name); openFile(f.name); };
+        li.oncontextmenu = (e) => {
+          e.preventDefault();
+          showMenu(e.clientX, e.clientY, [
+            { label: 'Open', action: () => openFile(f.name) },
+            { label: 'Open in Split Below', action: () => openFile(f.name, { group: splitGroup(state.focused, 'below') }) },
+            { label: 'Rename…', action: () => renameFile(f.name) },
+            '-',
+            ...copyPathItems(f.name),
+            '-',
+            { label: 'Delete', action: () => deleteFile(f.name) },
+          ]);
+        };
+        ul.appendChild(li);
+      }
+    };
+    renderDir('', 0);
+    if (!ul.children.length) ul.innerHTML = '<li class="muted">No files yet. Double-click here to make one.</li>';
+    renderingList = false;
+    if (inline && document.activeElement !== inline.input && inline.input.isConnected) inline.input.focus();
+  }
+
+  // Drop an explorer file (or a tab) onto a folder to move it there.
+  function draggedName() {
+    if (!drag) return null;
+    return drag.kind === 'file' ? drag.name : drag.doc.name;
+  }
+  function wireFolderDrop(el, dir) {
+    el.ondragover = (e) => {
+      const n = draggedName();
+      if (n === null || dirOf(n) === dir) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      el.classList.add('drop-into');
+    };
+    el.ondragleave = () => el.classList.remove('drop-into');
+    el.ondrop = (e) => {
+      const n = draggedName();
+      if (n === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      endDrag();
+      el.classList.remove('drop-into');
+      moveToFolder(n, dir);
+    };
+  }
+
+  async function moveToFolder(name, dir) {
+    const target = joinPath(dir, baseOf(name));
+    if (target === name) return;
+    if (nameTaken(target)) return setStatus(`"${target}" already exists`, 'error');
+    const doc = findDoc(name);
+    if (doc) await flushDraft(doc);
+    try {
+      await api('rename', { method: 'POST', body: { user: state.user, name, to: target } });
+      moveLimit(name, target);
+      if (doc) doc.name = target;
+      expandTo(dir);
+      await refreshFiles();
+      if (doc) renderGroup(groupOf(doc));
+      updateTitle();
+      persistSession();
+      setStatus(`Moved to ${dir || 'top level'}`);
+    } catch (e) {
+      setStatus(e.message, 'error');
     }
+  }
+
+  async function renameFolder(dir) {
+    const v = await askName({ title: 'Rename folder', value: baseOf(dir), ok: 'Rename', raw: true });
+    if (!v || v === baseOf(dir)) return;
+    const target = joinPath(dirOf(dir), v);
+    if (nameTaken(target)) return setStatus(`"${target}" already exists`, 'error');
+    const docs = allDocs().filter((d) => inDir(d.name, dir));
+    await Promise.all(docs.map(flushDraft));
+    try {
+      await api('rename', { method: 'POST', body: { user: state.user, name: dir, to: target } });
+      const moved = (n) => target + n.slice(dir.length);
+      for (const d of docs) { moveLimit(d.name, moved(d.name)); d.name = moved(d.name); }
+      const set = getExpanded();
+      setExpanded(new Set([...set].map((d) => (inDir(d, dir) ? moved(d) : d))));
+      if (inDir(state.selDir, dir)) state.selDir = moved(state.selDir);
+      await refreshFiles();
+      state.groups.forEach(renderGroup);
+      updateTitle();
+      persistSession();
+    } catch (e) {
+      setStatus(e.message, 'error');
+    }
+  }
+
+  async function deleteFolder(dir) {
+    const n = state.files.filter((f) => inDir(f.name, dir)).length;
+    if (!confirm(`Delete folder "${dir}"` + (n ? ` and the ${n} file${n === 1 ? '' : 's'} in it` : '') +
+      ' permanently (including autosaved drafts)?')) return;
+    try {
+      await api('folder', { method: 'DELETE', query: { user: state.user, name: dir } });
+      for (const doc of allDocs().filter((d) => inDir(d.name, dir))) dropDoc(doc);
+      if (inDir(state.selDir, dir)) state.selDir = dirOf(dir);
+      await refreshFiles();
+      persistSession();
+    } catch (e) {
+      setStatus(e.message, 'error');
+    }
+  }
+
+  // empty space in the explorer: click selects the top level, double-click makes a new file, dropping moves a file to the top level
+  {
+    const ul = $('file-list');
+    const empty = (e) => !e.target.closest('.file-item');
+    ul.addEventListener('click', (e) => { if (empty(e) && state.selDir) { state.selDir = ''; renderFileList(); } });
+    ul.addEventListener('dblclick', (e) => { if (empty(e)) { state.selDir = ''; newFile(''); } });
+    ul.addEventListener('dragover', (e) => {
+      const n = draggedName();
+      if (n === null || !empty(e) || !dirOf(n)) return;
+      e.preventDefault();
+      ul.classList.add('drop-root');
+    });
+    ul.addEventListener('dragleave', (e) => { if (!ul.contains(e.relatedTarget) || !empty(e)) ul.classList.remove('drop-root'); });
+    ul.addEventListener('drop', (e) => {
+      ul.classList.remove('drop-root');
+      const n = draggedName();
+      if (n === null || !empty(e)) return;
+      e.preventDefault();
+      endDrag();
+      moveToFolder(n, '');
+    });
   }
 
   // ---------- editor groups ----------
@@ -388,12 +720,13 @@
     };
   }
 
-  function newTab(g = state.focused) {
+  function newTab(g = state.focused, dir = '') {
     let n = 1;
-    while (nameTaken(`untitled-${n}.md`)) n++;
-    const doc = makeDoc(`untitled-${n}.md`, null, null);
+    while (nameTaken(joinPath(dir, `untitled-${n}.md`))) n++;
+    const doc = makeDoc(joinPath(dir, `untitled-${n}.md`), null, null);
     g.tabs.push(doc);
     activate(g, doc);
+    return doc;
   }
 
   async function loadDocInto(g, name) {
@@ -545,19 +878,25 @@
       const doc = findDoc(name);
       if (doc) { clearTimeout(doc.draftTimer); doc.draftPending = false; }
       await api('file', { method: 'DELETE', query: { user: state.user, name } });
+      if (doc) dropDoc(doc);
       await refreshFiles();
-      if (doc) {
-        const g = groupOf(doc);
-        const idx = g.tabs.indexOf(doc);
-        g.tabs.splice(idx, 1);
-        if (!g.tabs.length) { g.active = null; dropEmptyGroup(g); }
-        else if (g.active === doc) { g.active = null; activate(g, g.tabs[idx] || g.tabs[idx - 1]); }
-        else renderTabs(g);
-        persistSession();
-      }
+      persistSession();
     } catch (e) {
       setStatus(e.message, 'error');
     }
+  }
+
+  // Close a doc's tab without asking (its file is gone).
+  function dropDoc(doc) {
+    clearTimeout(doc.draftTimer);
+    doc.draftPending = false;
+    const g = groupOf(doc);
+    if (!g) return;
+    const idx = g.tabs.indexOf(doc);
+    g.tabs.splice(idx, 1);
+    if (!g.tabs.length) { g.active = null; dropEmptyGroup(g); }
+    else if (g.active === doc) { g.active = null; activate(g, g.tabs[idx] || g.tabs[idx - 1]); }
+    else renderTabs(g);
   }
 
   // ---------- drag & drop (tabs and explorer files) ----------
@@ -565,7 +904,8 @@
 
   function endDrag() {
     drag = null;
-    document.querySelectorAll('.drop-before,.drop-after,.drop-end').forEach((n) => n.classList.remove('drop-before', 'drop-after', 'drop-end'));
+    document.querySelectorAll('.drop-before,.drop-after,.drop-end,.drop-into,.drop-root')
+      .forEach((n) => n.classList.remove('drop-before', 'drop-after', 'drop-end', 'drop-into', 'drop-root'));
     state.groups.forEach((g) => g.overlay.classList.add('hidden'));
   }
 
@@ -729,7 +1069,7 @@
     renderTabs(g);
     updateCharCount(g);
     updatePreview(g);
-    g.el.querySelector('.g-name').textContent = t ? displayName(t) : '';
+    g.el.querySelector('.g-name').textContent = t ? (t.untitled ? displayName(t) : t.name) : '';
     if (g === state.focused) updateStateLabel();
   }
 
@@ -927,17 +1267,24 @@
       msg.textContent = i.msg;
       body.append(code, msg);
       li.append(loc, body);
-      li.onclick = () => {
-        const ed = g.ed;
-        ed.focus();
-        ed.setSelectionRange(i.start, i.end);
-        // scroll the selection into view using the gutter's line positions
-        const rows = g.gutterInner.children;
-        if (rows[i.line - 1]) ed.scrollTop = Math.max(0, rows[i.line - 1].offsetTop - ed.clientHeight / 3);
-      };
+      li.onclick = () => revealRange(g, i.start, i.end);
       ul.appendChild(li);
     }
     $('problems-apply').disabled = !issues.length;
+  }
+
+  // Select [start, end) in the editor and scroll it into view (using the gutter's line positions).
+  function revealRange(g, start, end) {
+    const ed = g.ed;
+    focusGroup(g);
+    ed.focus();
+    ed.setSelectionRange(start, end);
+    const row = g.gutterInner.children[ed.value.slice(0, start).split('\n').length - 1];
+    if (!row) return;
+    const top = row.offsetTop;
+    if (top < ed.scrollTop || top + row.offsetHeight > ed.scrollTop + ed.clientHeight) {
+      ed.scrollTop = Math.max(0, top - ed.clientHeight / 3);
+    }
   }
 
   function currentIssues(g) {
@@ -1071,7 +1418,7 @@
     if (t.untitled || saveAs) {
       const name = await askName({
         title: t.untitled ? `Save "${displayName(t)}" as` : 'Save as',
-        value: t.untitled ? suggestName(t) : t.name,
+        value: t.untitled ? joinPath(dirOf(t.name), suggestName(t)) : t.name,
         ok: 'Save',
         hint: `Saved to data/${state.user}/`,
       });
@@ -1085,7 +1432,13 @@
       }
       target = name;
     }
+    await saveDocAs(t, target);
+  }
 
+  // Write doc `t` to file `target` (its own name, or a new name for untitled / save as).
+  async function saveDocAs(t, target) {
+    if (saving) return;
+    const oldName = t.name;
     const content = t.content;
     clearTimeout(t.draftTimer);
     t.draftPending = false;
@@ -1560,14 +1913,22 @@
     });
     g.divider.addEventListener('dblclick', () => { prefs.split = 0.5; state.groups.forEach(applyGroupPrefs); savePrefs(); });
 
-    q('.g-new').onclick = () => newTab(g);
+    q('.g-new').onclick = () => newFile(undefined, g);
     q('.g-split').onclick = () => splitDown(g);
     q('.g-save').onclick = () => { focusGroup(g); save(); };
     q('.g-close').onclick = () => closeGroup(g);
     q('.g-chars').onclick = () => editLimit(g);
     q('.g-tex').onclick = () => { focusGroup(g); renderIssuesPanel(); $('problems').classList.remove('hidden'); };
-    g.tabsEl.addEventListener('dblclick', (e) => { if (e.target === g.tabsEl) newTab(g); });
-    g.tabsEl.parentElement.addEventListener('dblclick', (e) => { if (e.target === g.tabsEl.parentElement || e.target.classList.contains('spacer')) newTab(g); });
+    g.tabsEl.addEventListener('dblclick', (e) => { if (e.target === g.tabsEl) newFile(undefined, g); });
+    g.tabsEl.parentElement.addEventListener('dblclick', (e) => { if (e.target === g.tabsEl.parentElement || e.target.classList.contains('spacer')) newFile(undefined, g); });
+
+    // double-click in the preview: jump to that spot in the editor
+    g.previewPane.addEventListener('dblclick', (e) => {
+      if (!g.active || !g.preview.contains(e.target)) return;
+      const word = (window.getSelection().toString() || '').trim();
+      const hit = previewToSource(g.preview, e.clientX, e.clientY, e.target, word);
+      if (hit) revealRange(g, Math.min(hit.start, g.ed.value.length), Math.min(hit.end, g.ed.value.length));
+    });
 
     wireDrop(g);
   }
@@ -1593,7 +1954,7 @@
     if (!e.altKey || mod) return;
     const g = state.focused;
     const actions = {
-      n: () => newTab(),
+      n: () => newFile(),
       w: () => g && g.active && closeTab(g.active),
       s: () => splitDown(),
       b: () => toggle('explorer'),
@@ -1605,7 +1966,8 @@
     if (actions[k] && !e.shiftKey) { e.preventDefault(); actions[k](); }
   });
 
-  $('files-new').onclick = () => newTab();
+  $('files-new').onclick = () => newFile();
+  $('files-new-folder').onclick = () => newFolder();
   $('files-toggle').onclick = () => toggle('explorer');
   $('preview-toggle').onclick = () => toggle('preview');
   $('wrap-btn').onclick = () => toggle('wrap');
@@ -1633,10 +1995,10 @@
 
   // ---------- boot ----------
   const remembered = localStorage.getItem('lm:user');
-  if (remembered) {
-    api('users').then(({ users }) => (users.includes(remembered) ? selectUser(remembered) : showUserScreen()))
-      .catch(showUserScreen);
-  } else {
-    showUserScreen();
-  }
+  api('users').then(({ users, admin, me }) => {
+    state.admin = admin;
+    if (!admin) selectUser(me); // a user link goes straight to its project
+    else if (remembered && users.includes(remembered)) selectUser(remembered);
+    else showUserScreen();
+  }).catch(showUserScreen);
 })();

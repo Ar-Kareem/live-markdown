@@ -30,7 +30,11 @@ button.primary:hover { background: #0066ad !important; }
 }
 .user-card h1 { font-size: 20px; margin: 0 0 16px; font-weight: 600; }
 .user-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 18px; max-height: 50vh; overflow: auto; }
-.user-item { text-align: left; padding: 10px 12px; font-size: 15px; }
+.user-item { flex: 1; text-align: left; padding: 10px 12px; font-size: 15px; }
+.user-row { display: flex; gap: 6px; }
+.user-row .user-link { font-size: 12px; padding: 0 10px; white-space: nowrap; }
+.admin-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -6px 0 16px; font-size: 13px; color: #57606a; }
+.admin-link button { font-size: 12px; padding: 4px 10px; }
 .new-user { display: flex; gap: 6px; }
 .new-user input, .modal-box input {
   flex: 1; font: inherit; font-size: 14px; padding: 5px 8px;
@@ -113,11 +117,17 @@ button.primary:hover { background: #0066ad !important; }
 .divider:hover { background: linear-gradient(to right, transparent 1px, var(--accent) 1px, var(--accent) 4px, transparent 4px); }
 
 /* explorer */
-.files-panel { width: 230px; flex: none; background: #f3f3f3; border-right: 1px solid #e0e0e0; overflow: auto; }
+.files-panel { width: 230px; flex: none; background: #f3f3f3; border-right: 1px solid #e0e0e0; display: flex; flex-direction: column; min-height: 0; }
 .files-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px 6px 14px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #616161; }
-.file-list { list-style: none; margin: 0; padding: 0 0 8px; }
+.file-list { list-style: none; margin: 0; padding: 0 0 8px; flex: 1; overflow: auto; }
+.file-list.drop-root { box-shadow: inset 0 0 0 1px var(--accent); }
 .file-list .muted { padding: 4px 14px; }
-.file-item { display: flex; align-items: center; gap: 6px; padding: 3px 12px 3px 20px; font-size: 13px; cursor: pointer; color: #333; }
+.file-item { display: flex; align-items: center; gap: 4px; padding: 3px 12px 3px 8px; font-size: 13px; cursor: pointer; color: #333; }
+.file-item .twisty { width: 14px; flex: none; text-align: center; color: #616161; font-size: 10px; }
+.file-item.folder .file-name { color: #333; }
+.file-item.drop-into { background: #d6e4f5; box-shadow: inset 0 0 0 1px var(--accent); }
+.file-item.selected:not(.active) { background: #e4e4e4; }
+.file-rename { flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 1px 4px; border: 1px solid var(--accent); outline: none; border-radius: 0; }
 .file-item:hover { background: #e8e8e8; }
 .file-item.active { background: #e4e6f1; }
 .file-item.untitled .file-name { font-style: italic; }
